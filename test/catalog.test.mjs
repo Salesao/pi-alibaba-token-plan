@@ -36,13 +36,36 @@ const catalogEntry = (id, fields = {}) => ({
 });
 
 test("isChatCandidate accepts chat families and the plan router", () => {
-	for (const id of ["qwen4-max-preview", "glm-5.3", "deepseek-v4-pro", "kimi-k2.6", "MiniMax-M2.5", "auto"]) {
+	for (const id of [
+		"qwen4-max-preview",
+		"qwen3.8-max",
+		"qwen3.8-flash",
+		"qwen3.7-plus",
+		"qwen3.6-flash",
+		"glm-5.3",
+		"glm-5.4",
+		"deepseek-v4-pro",
+		"deepseek-v4.1-flash-1017",
+		"kimi-k2.6",
+		"MiniMax-M2.5",
+		"auto",
+	]) {
 		assert.equal(isChatCandidate(id), true, id);
 	}
 });
 
-test("isChatCandidate rejects image, audio, video and embedding models", () => {
-	for (const id of ["qwen-image-3.0-pro", "qwen-audio-3.0-tts-plus", "wan2.7-image-pro", "text-embedding-v4"]) {
+test("isChatCandidate rejects image, audio, video, decision and embedding models", () => {
+	for (const id of [
+		"qwen-image-3.0-pro",
+		"qwen-audio-3.0-tts-plus",
+		"qwen-audio-3.0-asr-flash",
+		"qwen-audio-3.0-realtime-plus",
+		"wan2.7-image-pro",
+		"wan3.0-video",
+		"happyhorse-1.1-t2v",
+		"decision-model",
+		"text-embedding-v4",
+	]) {
 		assert.equal(isChatCandidate(id), false, id);
 	}
 });
@@ -91,6 +114,28 @@ test("buildModels applies the verified qwen4 max limits when no catalog knows it
 	assert.equal(model.compat.supportsStrictMode, true);
 });
 
+test("buildModels applies the verified GLM-5.4 limits when no catalog knows it", () => {
+	const [model] = build({ liveIds: ["glm-5.4"] });
+
+	assert.equal(model.name, "GLM-5.4");
+	assert.equal(model.contextWindow, 1048576);
+	assert.equal(model.maxTokens, 131072);
+	assert.equal(model.reasoning, true);
+	assert.deepEqual(model.input, ["text", "image"]);
+	assert.deepEqual(model.thinkingLevelMap, {
+		off: null,
+		minimal: null,
+		low: "low",
+		medium: null,
+		high: "high",
+		xhigh: null,
+		max: "max",
+	});
+	assert.equal(model.compat.thinkingFormat, "qwen");
+	assert.equal(model.compat.supportsReasoningEffort, true);
+	assert.equal(model.compat.supportsStrictMode, true);
+});
+
 test("buildModels stamps provider, api, type and the region endpoint on every model", () => {
 	const models = build({
 		liveIds: ["qwen4-max-preview", "glm-5.3"],
@@ -105,13 +150,54 @@ test("buildModels stamps provider, api, type and the region endpoint on every mo
 	}
 });
 
-test("a catalog entry wins over the verified override", () => {
+test("doc-verified values win over a catalog entry", () => {
 	const [model] = build({
 		liveIds: ["qwen4-max-preview"],
 		catalogModels: new Map([["qwen4-max-preview", catalogEntry("qwen4-max-preview", { maxTokens: 111 })]]),
 	});
 
-	assert.equal(model.maxTokens, 111);
+	assert.equal(model.maxTokens, 393216);
+});
+
+test("a partial verified entry patches only the fields the catalogs get wrong", () => {
+	const models = build({
+		liveIds: ["qwen3.7-plus", "glm-5.3", "deepseek-v4-pro"],
+		catalogModels: new Map([
+			["qwen3.7-plus", catalogEntry("qwen3.7-plus", { input: ["text", "image"], maxTokens: 65536 })],
+			["glm-5.3", catalogEntry("glm-5.3", { contextWindow: 1000000, maxTokens: 131072 })],
+			["deepseek-v4-pro", catalogEntry("deepseek-v4-pro", { maxTokens: 384000 })],
+		]),
+	});
+	const byId = new Map(models.map((model) => [model.id, model]));
+
+	// Documented output cap, while the catalog's modality and thinking metadata survive.
+	assert.equal(byId.get("qwen3.7-plus").maxTokens, 131072);
+	assert.deepEqual(byId.get("qwen3.7-plus").input, ["text", "image"]);
+
+	// Documented context window, output cap left to the catalog.
+	assert.equal(byId.get("glm-5.3").contextWindow, 1048576);
+	assert.equal(byId.get("glm-5.3").maxTokens, 131072);
+
+	assert.equal(byId.get("deepseek-v4-pro").maxTokens, 393216);
+	assert.equal(byId.get("deepseek-v4-pro").contextWindow, 200000);
+});
+
+test("a verified entry also patches a stored snapshot the catalogs no longer describe", () => {
+	const [model] = build({
+		liveIds: ["glm-5.2"],
+		previousModels: [catalogEntry("glm-5.2", { contextWindow: 1000000 })],
+	});
+
+	assert.equal(model.contextWindow, 1048576);
+});
+
+test("a partial verified entry corrects nothing when the catalogs and the snapshot are both silent", () => {
+	const [model] = build({ liveIds: ["qwen3.7-plus"] });
+
+	assert.equal(model.contextWindow, 131072);
+	assert.equal(model.maxTokens, 16384);
+	assert.equal(model.reasoning, false);
+	assert.match(model.name, /unverified/);
 });
 
 test("the previous snapshot wins over the conservative fallback", () => {

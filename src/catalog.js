@@ -22,11 +22,16 @@ export const CATALOG_URLS = [
 
 const REQUEST_TIMEOUT_MS = 6000;
 
-// /models also lists image, video and audio models, which cannot be used for chat.
+// /models also lists image, video, audio and decision models, which cannot be used for chat.
 const CHAT_FAMILY_ID = /^(qwen|glm|deepseek|kimi|minimax)/i;
-const NON_CHAT_ID = /(^wan|image|audio|tts|asr|realtime|video|embed|rerank|ocr)/i;
+// `decision` is the system-one model: it answers on /compatible-mode/v1/systemone with typed
+// questions and no generated text, so an OpenAI chat request cannot drive it.
+const NON_CHAT_ID = /(^wan|image|audio|tts|asr|realtime|video|embed|rerank|ocr|decision)/i;
 
-// Models the plan serves but the catalogs do not describe yet. Specs come from
+// Verified against the Model Studio model pages, which are the authority here: the pi.dev
+// catalogs lag them and round their numbers. An entry patches whatever the catalogs (or the
+// stored snapshot) returned for that id; for a model no catalog describes, the same entry is
+// built from the defaults in applyVerified. Specs come from
 // https://docs.modelstudio.console.alibabacloud.com/en/model-studio/<model-id>.
 export const VERIFIED_OVERRIDES = {
 	// Alias: qwen4.0-max. Thinking on by default (high).
@@ -35,10 +40,23 @@ export const VERIFIED_OVERRIDES = {
 		reasoning: true,
 		input: ["text", "image"],
 		contextWindow: 1_000_000,
-		// Thinking output cap.
+		// Docs: max output is 262,144 in thinking mode but only 131,072 in non-thinking mode.
 		maxTokens: 262_144,
-		// Docs: reasoning_effort accepts low|high|xhigh only; thinking cannot be turned off.
+		// Docs: reasoning_effort accepts low|high|xhigh only, and pi sends one fixed output
+		// budget, so `off` would ask for 262,144 tokens on a mode capped at 131,072.
 		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: "xhigh", max: null },
+		compat: { thinkingFormat: "qwen", supportsReasoningEffort: true, supportsStrictMode: true },
+	},
+	// Not in the pi.dev catalogs and not on an Alibaba doc page yet: specs from the Z.ai model
+	// page (1M context, 128K output). Thinking always on, effort low|high|max, and it accepts
+	// images, unlike the text-only glm-5.2/glm-5.3.
+	"glm-5.4": {
+		name: "GLM-5.4",
+		reasoning: true,
+		input: ["text", "image"],
+		contextWindow: 1_048_576,
+		maxTokens: 131_072,
+		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: null, max: "max" },
 		compat: { thinkingFormat: "qwen", supportsReasoningEffort: true, supportsStrictMode: true },
 	},
 	// Preview until 2026-11-25. Alias: qwen4.0-max-preview. Thinking on by default (xhigh).
@@ -52,7 +70,20 @@ export const VERIFIED_OVERRIDES = {
 		thinkingLevelMap: { off: null, minimal: null, low: "low", medium: "medium", high: null, xhigh: "xhigh", max: null },
 		compat: { thinkingFormat: "qwen", supportsReasoningEffort: true, supportsStrictMode: true },
 	},
+
+	// Documented values the pi.dev catalogs round down or have not caught up with yet.
+	// Only the fields that differ are listed; everything else keeps coming from the catalog.
+	"qwen3.7-plus": { maxTokens: 131_072 },
+	"glm-5.2": { contextWindow: 1_048_576 },
+	"glm-5.3": { contextWindow: 1_048_576 },
+	"deepseek-v4.1-flash": { maxTokens: 393_216 },
+	"deepseek-v4.1-flash-1017": { maxTokens: 393_216 },
+	"deepseek-v4-pro": { maxTokens: 393_216 },
+	"deepseek-v4-pro-0813": { maxTokens: 393_216 },
 };
+
+// What a model the catalogs do not describe at all starts from before its entry is applied.
+const OVERRIDE_BASE = { reasoning: false, input: ["text"], contextWindow: 131_072, maxTokens: 16_384 };
 
 export function isChatCandidate(id) {
 	return id === "auto" || (CHAT_FAMILY_ID.test(id) && !NON_CHAT_ID.test(id));
@@ -78,18 +109,24 @@ export function toModelConfig(raw) {
 	return model;
 }
 
-export function verifiedOverride(id) {
+/**
+ * Doc-verified values win over a catalog or snapshot entry. With no entry to patch they are
+ * built from OVERRIDE_BASE instead, so a model the catalogs have never seen still gets its
+ * real limits rather than the unverified fallback.
+ */
+function applyVerified(id, base) {
 	const patch = VERIFIED_OVERRIDES[id];
-	if (!patch) return undefined;
+	if (!patch) return base;
+	// An entry without a name only corrects fields of a known model. With nothing to correct it
+	// stays unknown and takes the conservative fallback, rather than being invented from defaults.
+	if (!base && patch.name === undefined) return undefined;
 	return toModelConfig({
-		id,
+		...OVERRIDE_BASE,
 		name: id,
-		reasoning: false,
-		input: ["text"],
-		contextWindow: 131072,
-		maxTokens: 16384,
+		...(base ?? {}),
+		id,
 		...patch,
-		compat: { ...BASE_COMPAT, ...patch.compat },
+		compat: { ...BASE_COMPAT, ...base?.compat, ...patch.compat },
 	});
 }
 
@@ -137,7 +174,7 @@ export function buildModels({ liveIds, catalogModels, previousModels, baseUrl, p
 	const previousById = new Map((previousModels ?? []).map((model) => [model.id, model]));
 	const models = [];
 	for (const id of new Set(liveIds)) {
-		const known = catalogModels.get(id) ?? verifiedOverride(id) ?? previousById.get(id);
+		const known = applyVerified(id, catalogModels.get(id) ?? previousById.get(id));
 		const model = known ?? (isChatCandidate(id) ? unverifiedModel(id) : undefined);
 		if (!model) continue;
 		models.push({

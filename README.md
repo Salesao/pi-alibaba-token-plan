@@ -68,8 +68,10 @@ pi --model alibaba-openai/qwen4-max-preview:xhigh
 omp --model alibaba-openai/qwen4-max-preview:xhigh
 ```
 
-Thinking levels for `qwen4-max` are `low`, `high` and `xhigh` — only the values Alibaba documents,
-and thinking cannot be turned off. The model has a 1M context and a 262,144-token output budget.
+Thinking levels for `qwen4-max` are `low`, `high` and `xhigh` — only the values Alibaba documents.
+There is no `off`: the model has a non-thinking mode, but it caps output at 131,072 tokens while
+pi sends one fixed budget for the model (262,144, the thinking cap). `glm-5.4` adds a 1M context,
+a 131,072-token output budget and image input on top of the text-only `glm-5.2`/`glm-5.3`.
 `qwen4-max-preview` has a 1M context and a 393,216-token output budget shared by thinking and the
 answer; its levels are `low`, `medium` and `xhigh` — ask for `:xhigh`, not `:high`. It is a
 **preview**: Alibaba retires it after 2026-11-25.
@@ -78,8 +80,9 @@ answer; its levels are `low`, `medium` and `xhigh` — ask for `:xhigh`, not `:h
 
 - The model ids come from your plan's own `GET /models`, so new models appear without a package update.
 - That answer carries ids only. Context limits, thinking levels and input types come from the public
-  pi.dev catalogs of the Qwen Token Plan providers, then from a small verified table inside this
-  package for models those catalogs lag on.
+  pi.dev catalogs of the Qwen Token Plan providers. A small table inside this package, verified
+  against the Model Studio model pages, wins where it disagrees: the catalogs lag those pages and
+  round their numbers. It also covers models the catalogs have not picked up yet.
 - Pi stores the resulting catalog in `~/.pi/agent/models-store.json`, which is what offline starts and
   `pi -p` use. The list is refreshed on interactive startup, at most once every 15 minutes.
 - OMP keeps the catalog in its model cache (24-hour TTL). Run `omp models refresh` to force a fetch;
@@ -94,7 +97,8 @@ answer; its levels are `low`, `medium` and `xhigh` — ask for `:xhigh`, not `:h
   only refreshes Pi's built-in catalogs, not provider extensions.)
 - A failed or empty answer never wipes the catalog you already have.
 
-Only chat models are listed. The plan's image, video and audio models are filtered out.
+Only chat models are listed. The plan's image, video, audio and decision models are filtered out:
+those answer on their own protocols, not on an OpenAI chat request.
 Costs are reported as zero because the plan is a subscription, not per-token billing.
 
 ## Development
